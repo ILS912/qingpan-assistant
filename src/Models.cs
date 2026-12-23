@@ -269,7 +269,6 @@ namespace QingPan
         public int AccessDenied { get; set; }
         public int TotalCandidates { get; set; }
         public bool WasCancelled { get; set; }
-        public bool DeepScanTruncated { get; set; }
         public bool DeepScanRequested { get; set; }
         public TimeSpan Duration { get; set; }
         public string ErrorMessage { get; set; }
@@ -297,7 +296,6 @@ namespace QingPan
         public long LargeFileMinBytes { get; set; }
         public int LargeFileAgeDays { get; set; }
         public int DriveRootScanDepth { get; set; }
-        public int DeepScanTimeBudgetSeconds { get; set; }
         public bool IsSandbox { get; set; }
 
         public ScanEnvironment()
@@ -307,7 +305,6 @@ namespace QingPan
             LargeFileMinBytes = 200L * 1024L * 1024L;
             LargeFileAgeDays = 90;
             DriveRootScanDepth = 3;
-            DeepScanTimeBudgetSeconds = 35;
         }
     }
 

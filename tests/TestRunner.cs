@@ -37,6 +37,7 @@ internal static class TestRunner
             }
             TestGuardFilesAndJunctions();
             TestScan();
+            TestUnlimitedSuggestions();
             TestOrderingAndFormatting();
             TestEmptyAndDeepOff();
             TestCancellation();
@@ -231,10 +232,10 @@ internal static class TestRunner
         Check(!_outcome.WasCancelled, "scan completed (not cancelled)");
         Check(_outcome.Items.Count > 10, "scan found a useful test set (" + _outcome.Items.Count + " items)");
         Check(_outcome.TotalCandidates >= _outcome.Items.Count, "candidate total covers listed items");
+        Check(_outcome.Items.Count == _outcome.TotalCandidates, "all candidates enter the suggestion list without a cap");
         Check(_outcome.FilesChecked > 25, "scan counted checked files (" + _outcome.FilesChecked + ")");
         Check(_outcome.Drives.Count == 1 && _outcome.Drives[0].Exists && _outcome.Drives[0].TotalBytes > 0, "drive snapshot populated");
         Check(events.Count > 0 && events[events.Count - 1].Percent == 100, "progress reaches 100 percent");
-        Check(!_outcome.DeepScanTruncated, "small sandbox finish within the deep-scan budget");
         Check(_outcome.DeepScanRequested, "deep scan is on by default");
 
         Check(HasPathEnding("Temp\\old.tmp") && Find("Temp\\old.tmp").Risk == RiskLevel.Low, "old user-temp file -> low");
@@ -286,6 +287,43 @@ internal static class TestRunner
         }
         Check(!leaked, "scanner did not follow the junction to protected files");
         Check(File.Exists(Path.Combine(_protected, "do_not_touch.mp4")), "protected file remains untouched by scanning");
+    }
+
+    private static void TestUnlimitedSuggestions()
+    {
+        Console.WriteLine("[No suggestion cap]");
+        string root = Path.Combine(_testsRoot, "unlimited-sandbox");
+        try
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+            Directory.CreateDirectory(Path.Combine(root, "Temp"));
+            File.WriteAllText(Path.Combine(root, ".qingpan-sandbox"), "marker");
+            ScanEnvironment env;
+            string error;
+            if (!ScanEnvironmentFactory.TryCreateSandbox(root, out env, out error)) throw new Exception(error);
+            env.DeepScan = false;
+
+            const int count = 500;
+            for (int i = 0; i < count; i++)
+            {
+                MakeFile(Path.Combine(root, "Temp", "bulk_" + i.ToString("0000") + ".tmp"), 1024, 10);
+            }
+            ScanOutcome outcome = new CleanupScanner(env).Scan(null, CancellationToken.None);
+            int tempItems = 0;
+            foreach (SuggestionItem item in outcome.Items)
+            {
+                if (item.Category == "临时文件") tempItems++;
+            }
+            Check(outcome.ErrorMessage == null && !outcome.WasCancelled, "unlimited suggestion scan completes cleanly");
+            Check(outcome.Items.Count == count && tempItems == count,
+                "all 500 old temp files are listed, far beyond the former 100-item category cap");
+            Check(outcome.TotalCandidates == count, "candidate and displayed-list counts both include every eligible file");
+            Check(outcome.Items.Count > 440, "total suggestions can exceed the former 440-item theoretical ceiling");
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
+        }
     }
 
     private static void TestOrderingAndFormatting()

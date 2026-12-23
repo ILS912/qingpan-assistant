@@ -138,7 +138,6 @@ namespace QingPan
                 env.DriveRoots.Add(full);
                 env.SelectedVolumeIdentity = DriveCatalog.GetVolumeIdentity(full);
                 env.LargeFileMinBytes = 2L * 1024L * 1024L;
-                env.DeepScanTimeBudgetSeconds = 20;
                 return true;
             }
             catch (Exception ex)

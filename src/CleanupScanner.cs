@@ -84,10 +84,6 @@ namespace QingPan
         private int _filesChecked;
         private int _directoriesChecked;
         private int _accessDenied;
-        private Stopwatch _deepWatch;
-        private int _deepBudgetSeconds;
-        private int _deepPhaseStart;
-        private int _deepPhaseEnd;
 
         public CleanupScanner(ScanEnvironment environment)
         {
@@ -155,7 +151,7 @@ namespace QingPan
 
             TryStage("旧安装包与压缩包", ScanOldInstallers);
             ThrowIfCancelled();
-            Report(78, "旧安装包检查完成", _env.DeepScan ? "继续查找大体积旧文件（可能需要几十秒）…" : "跳过深度大文件查找，正在整理建议…", true);
+            Report(78, "旧安装包检查完成", _env.DeepScan ? "继续查找大体积旧文件（不设数量或时间上限，可随时取消）…" : "跳过深度大文件查找，正在整理建议…", true);
 
             if (_env.DeepScan)
             {
@@ -475,22 +471,6 @@ namespace QingPan
 
         private void ScanLargeFiles()
         {
-            _deepWatch = Stopwatch.StartNew();
-            _deepBudgetSeconds = Math.Max(3, _env.DeepScanTimeBudgetSeconds);
-            _deepPhaseStart = 80;
-            _deepPhaseEnd = 96;
-            bool timedOut = false;
-
-            Func<bool> shouldStop = delegate
-            {
-                if (_deepWatch.Elapsed.TotalSeconds >= _deepBudgetSeconds)
-                {
-                    timedOut = true;
-                    return true;
-                }
-                return false;
-            };
-
             Action pulse = delegate { ReportLargeScanProgress(); };
             string minSize = Fmt.Bytes(_env.LargeFileMinBytes);
             string reason = "体积不小于 " + minSize + "、超过 " + _env.LargeFileAgeDays.ToString() + " 天未修改的常见媒体、归档、文档或模型文件。"
@@ -500,49 +480,32 @@ namespace QingPan
             foreach (string dir in GetUserLibraryDirs())
             {
                 ThrowIfCancelled();
-                if (shouldStop()) break;
                 if (!Directory.Exists(dir)) continue;
                 CollectFiles(dir, "大体积旧文件", RiskLevel.High, reason,
-                    minAge, _env.LargeFileMinBytes, 0, 16, LargeFileExtensions, SkipDefaultDirectory, true, shouldStop, pulse);
+                    minAge, _env.LargeFileMinBytes, 0, 16, LargeFileExtensions, SkipDefaultDirectory, true, null, pulse);
             }
 
-            if (!timedOut)
+            foreach (string drive in _env.DriveRoots)
             {
-                foreach (string drive in _env.DriveRoots)
+                ThrowIfCancelled();
+                if (string.IsNullOrEmpty(drive) || !Directory.Exists(drive)) continue;
+                bool systemDrive = RootIsSystemDrive(drive);
+                Func<string, bool> skip = delegate(string name)
                 {
-                    ThrowIfCancelled();
-                    if (shouldStop()) break;
-                    if (string.IsNullOrEmpty(drive) || !Directory.Exists(drive)) continue;
-                    bool systemDrive = RootIsSystemDrive(drive);
-                    Func<string, bool> skip = delegate(string name)
-                    {
-                        if (systemDrive && string.Equals(name, "Users", StringComparison.OrdinalIgnoreCase)) return true;
-                        return SkipDefaultDirectory(name);
-                    };
-                    CollectFiles(drive, "大体积旧文件", RiskLevel.High, reason,
-                        minAge, _env.LargeFileMinBytes, 0, _env.DriveRootScanDepth, LargeFileExtensions, skip, true, shouldStop, pulse);
-                }
+                    if (systemDrive && string.Equals(name, "Users", StringComparison.OrdinalIgnoreCase)) return true;
+                    return SkipDefaultDirectory(name);
+                };
+                CollectFiles(drive, "大体积旧文件", RiskLevel.High, reason,
+                    minAge, _env.LargeFileMinBytes, 0, _env.DriveRootScanDepth, LargeFileExtensions, skip, true, null, pulse);
             }
 
-            _deepWatch.Stop();
-            if (timedOut)
-            {
-                _outcome.DeepScanTruncated = true;
-                AddWarning("大文件检查达到 " + _deepBudgetSeconds.ToString() + " 秒时间上限，结果可能不完整。");
-            }
             Report(96, "查找大体积旧文件完成", "继续整理清理建议…", true);
         }
 
         private void ReportLargeScanProgress()
         {
-            if (_deepWatch == null) return;
-            double ratio = 0.0;
-            if (_deepBudgetSeconds > 0) ratio = _deepWatch.Elapsed.TotalSeconds / (double)_deepBudgetSeconds;
-            if (ratio < 0) ratio = 0;
-            if (ratio > 1) ratio = 1;
-            int percent = _deepPhaseStart + (int)((_deepPhaseEnd - _deepPhaseStart) * ratio);
-            Report(percent, "查找大体积旧文件",
-                "已检查 " + Fmt.Count(_filesChecked) + " 个文件；仅查找常见媒体、归档、文档和模型文件，可随时取消。", false);
+            Report(80, "查找大体积旧文件",
+                "已检查 " + Fmt.Count(_filesChecked) + " 个文件；正在继续查找全部符合规则的对象，不设数量或时间上限，可随时取消。", false);
         }
 
         private List<string> GetUserLibraryDirs()
@@ -853,19 +816,7 @@ namespace QingPan
         {
             CategoryBucket bucket;
             if (_buckets.TryGetValue(category, out bucket)) return bucket;
-            int cap;
-            switch (category)
-            {
-                case "临时文件": cap = 100; break;
-                case "浏览器缓存": cap = 100; break;
-                case "错误报告与崩溃转储": cap = 50; break;
-                case "Windows 更新缓存": cap = 50; break;
-                case "系统日志": cap = 50; break;
-                case "旧安装包与压缩包": cap = 60; break;
-                case "大体积旧文件": cap = 30; break;
-                default: cap = 50; break;
-            }
-            bucket = new CategoryBucket(category, risk, cap);
+            bucket = new CategoryBucket(category, risk);
             _buckets.Add(category, bucket);
             return bucket;
         }
@@ -875,7 +826,6 @@ namespace QingPan
             List<SuggestionItem> items = new List<SuggestionItem>();
             foreach (CategoryBucket bucket in _buckets.Values)
             {
-                bucket.Trim();
                 items.AddRange(bucket.Items);
             }
             items.Sort(delegate(SuggestionItem a, SuggestionItem b)
@@ -894,39 +844,17 @@ namespace QingPan
         {
             public readonly string Category;
             public readonly RiskLevel Risk;
-            public readonly int Cap;
             public readonly List<SuggestionItem> Items = new List<SuggestionItem>();
 
-            public CategoryBucket(string category, RiskLevel risk, int cap)
+            public CategoryBucket(string category, RiskLevel risk)
             {
                 Category = category;
                 Risk = risk;
-                Cap = cap;
             }
 
             public void Offer(SuggestionItem item)
             {
                 Items.Add(item);
-                if (Items.Count > Cap * 4 + 1) Trim();
-            }
-
-            public void Trim()
-            {
-                if (Items.Count <= Cap) return;
-                Items.Sort(Compare);
-                if (Items.Count > Cap)
-                {
-                    Items.RemoveRange(Cap, Items.Count - Cap);
-                }
-            }
-
-            private static int Compare(SuggestionItem a, SuggestionItem b)
-            {
-                int compare = b.Size.CompareTo(a.Size);
-                if (compare != 0) return compare;
-                compare = b.LastWriteUtc.CompareTo(a.LastWriteUtc);
-                if (compare != 0) return compare;
-                return string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
             }
         }
 

@@ -840,9 +840,7 @@ namespace QingPan
             string meta = "检查 " + Fmt.Count(_lastOutcome.FilesChecked) + " 个文件 · 跳过 "
                 + Fmt.Count(_lastOutcome.AccessDenied) + " 个无权限位置 · 用时 "
                 + _lastOutcome.Duration.TotalSeconds.ToString("0.0") + " 秒";
-            if (_lastOutcome.DeepScanTruncated) meta += " · 大文件查找达到时间上限";
-            _gridFooter.SetText(meta, "悬停查看依据 · 双击条目定位文件",
-                _lastOutcome.DeepScanTruncated ? Theme.Medium : Theme.TextSecondary);
+            _gridFooter.SetText(meta, "悬停查看依据 · 双击条目定位文件", Theme.TextSecondary);
         }
 
         private string BuildEmptyDetail(ScanOutcome outcome)
@@ -856,10 +854,6 @@ namespace QingPan
             if (!_isAdmin)
             {
                 sb.Append(" 当前为标准权限；可点击右上角“以管理员身份重启”后再扫描。");
-            }
-            if (outcome != null && outcome.DeepScanTruncated)
-            {
-                sb.Append(" 大文件查找达到了时间上限，结果可能不完整。");
             }
             return sb.ToString();
         }

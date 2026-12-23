@@ -41,7 +41,7 @@ internal static class RealScanProbe
         Console.WriteLine("error=" + (o.ErrorMessage ?? "<none>") + " cancelled=" + o.WasCancelled);
         Console.WriteLine("duration=" + o.Duration.TotalSeconds.ToString("0.0") + "s files=" + o.FilesChecked
             + " dirs=" + o.DirectoriesChecked + " denied=" + o.AccessDenied + " candidates=" + o.TotalCandidates
-            + " listed=" + o.Items.Count + " truncated=" + o.DeepScanTruncated);
+            + " listed=" + o.Items.Count);
         foreach (DriveSnapshot d in o.Drives)
         {
             Console.WriteLine("drive " + d.DisplayLabel + " exists=" + d.Exists + " free=" + Fmt.Bytes(d.FreeBytes) + " total=" + Fmt.Bytes(d.TotalBytes));

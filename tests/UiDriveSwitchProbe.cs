@@ -98,6 +98,8 @@ internal static class UiDriveSwitchProbe
                     "first chosen disk is the only scan root");
                 Check(outcome != null && AllUnder(outcome.Items, _firstRoot),
                     "first scan suggestions belong only to the first chosen disk");
+                Check(outcome != null && GetField<BufferedGrid>(_form, "_grid").Rows.Count == outcome.Items.Count,
+                    "first scan grid shows every suggestion in its list");
                 _firstItemCount = outcome == null ? 0 : outcome.Items.Count;
 
                 ModernButton rescan = GetField<ModernButton>(_form, "_rescanButton");
@@ -148,6 +150,8 @@ internal static class UiDriveSwitchProbe
                     "second chosen disk scan completed cleanly on real data");
                 Check(outcome != null && AllUnder(outcome.Items, _secondRoot),
                     "second scan suggestions belong only to the newly chosen disk");
+                Check(outcome != null && GetField<BufferedGrid>(_form, "_grid").Rows.Count == outcome.Items.Count,
+                    "second scan grid renders every suggestion without truncation (" + (outcome == null ? 0 : outcome.Items.Count) + " rows)");
                 Check(GetField<string>(_form, "_lastScannedDriveRoot") == _secondRoot,
                     "last scanned disk state points at the newly chosen disk");
                 _stage = 4;

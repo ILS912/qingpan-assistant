@@ -17,7 +17,7 @@ internal static class UiPreview
 
         if (Array.IndexOf(args, "--help-visible") >= 0)
         {
-            HelpDialog help = new HelpDialog(ScanEnvironmentFactory.CreateDefault(), "1.1.0");
+            HelpDialog help = new HelpDialog(ScanEnvironmentFactory.CreateDefault(), "1.1.1");
             help.StartPosition = FormStartPosition.Manual;
             help.Location = new Point(120, 60);
             Timer autoClose = new Timer();
@@ -69,7 +69,7 @@ internal static class UiPreview
         }
 
         ScanEnvironment helpEnv = ScanEnvironmentFactory.CreateDefault();
-        using (HelpDialog d = new HelpDialog(helpEnv, "1.1.0"))
+        using (HelpDialog d = new HelpDialog(helpEnv, "1.1.1"))
         {
             // RichTextBox does not draw through DrawToBitmap; capture the visible dialog instead.
             RenderFromScreen(d, Path.Combine(outDir, "preview-help.png"));
