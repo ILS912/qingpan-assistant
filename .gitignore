@@ -1,0 +1,29 @@
+# Build copies and duplicate release packaging
+/dist/
+/release/*
+!/release/清盘助手.exe
+!/release/SHA256.txt
+
+# Isolated test sandboxes and compiled test helpers
+/tests/sandbox/
+/tests/protected/
+/tests/screenshots/
+/tests/*.exe
+/tests/*.pdb
+/uisandbox/
+
+# Local diagnostics and scratch build files
+/build/env-*.txt
+/build/real-scan-probe.log
+/build/*.dll
+
+# Screenshots that contain machine-specific data or are work-in-progress crops
+/screenshots/main-real.png
+/screenshots/main-sandbox.png
+/screenshots/_crop_*.png
+
+# Editor / OS files
+.vs/
+*.user
+*.suo
+Thumbs.db
