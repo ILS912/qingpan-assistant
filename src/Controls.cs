@@ -974,7 +974,8 @@ namespace QingPan
         Scanning,
         Working,
         Empty,
-        Error
+        Error,
+        Prompt
     }
 
     public sealed class StateView : CardPanel
@@ -983,6 +984,7 @@ namespace QingPan
         private string _title = string.Empty;
         private string _phase = string.Empty;
         private string _detail = string.Empty;
+        private string _scanTarget = "所选磁盘";
         private int _percent;
         private float _angle;
         private readonly Timer _timer;
@@ -1025,15 +1027,29 @@ namespace QingPan
             }
         }
 
-        public void ShowScanning(string phase, string detail, int percent)
+        public void ShowScanning(string phase, string detail, int percent, string driveLabel = null)
         {
             _mode = WorkViewMode.Scanning;
-            _title = "正在扫描 C: 和 D:";
+            if (!string.IsNullOrEmpty(driveLabel)) _scanTarget = driveLabel;
+            _title = "正在扫描 " + _scanTarget;
             _phase = phase ?? string.Empty;
             _detail = detail ?? string.Empty;
             _percent = Math.Max(0, Math.Min(100, percent));
             ConfigureActionButton("取消扫描", Glyph.Close, ButtonKind.Secondary, true);
             _timer.Start();
+            UpdateMetrics();
+            Invalidate();
+        }
+
+        public void ShowPrompt(string title, string detail)
+        {
+            _mode = WorkViewMode.Prompt;
+            _title = title ?? "请选择要扫描的磁盘";
+            _phase = string.Empty;
+            _detail = detail ?? string.Empty;
+            _percent = 0;
+            _actionButton.Visible = false;
+            _timer.Stop();
             UpdateMetrics();
             Invalidate();
         }
@@ -1198,6 +1214,11 @@ namespace QingPan
             {
                 float glyphSize = _heroRect.Width * 0.46f;
                 Theme.DrawGlyph(g, new RectangleF(cx - glyphSize / 2f, cy - glyphSize / 2f, glyphSize, glyphSize), Glyph.Check, Theme.Low);
+            }
+            else if (_mode == WorkViewMode.Prompt)
+            {
+                float glyphSize = _heroRect.Width * 0.46f;
+                Theme.DrawGlyph(g, new RectangleF(cx - glyphSize / 2f, cy - glyphSize / 2f, glyphSize, glyphSize), Glyph.Search, Theme.Accent);
             }
             else
             {

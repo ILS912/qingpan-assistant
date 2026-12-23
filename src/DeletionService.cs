@@ -74,6 +74,7 @@ namespace QingPan
     public sealed class DeletionService
     {
         public static DeleteOutcome Delete(IList<SuggestionItem> items, DeleteMode mode, string appDataDir,
+            IEnumerable<string> allowedRoots, string expectedVolumeIdentity,
             Action<DeleteProgress> report, CancellationToken cancellationToken)
         {
             DeleteOutcome outcome = new DeleteOutcome();
@@ -128,7 +129,7 @@ namespace QingPan
                     }
                     else
                     {
-                        result = DeleteOne(item, mode);
+                        result = DeleteOne(item, mode, allowedRoots, expectedVolumeIdentity);
                     }
                     outcome.Results.Add(result);
                     WriteLogLine(writer, result, ref outcome);
@@ -178,7 +179,8 @@ namespace QingPan
             return outcome;
         }
 
-        private static DeleteFileResult DeleteOne(SuggestionItem item, DeleteMode mode)
+        private static DeleteFileResult DeleteOne(SuggestionItem item, DeleteMode mode,
+            IEnumerable<string> allowedRoots, string expectedVolumeIdentity)
         {
             DeleteFileResult result = new DeleteFileResult();
             result.Path = item == null ? string.Empty : item.Path;
@@ -190,10 +192,17 @@ namespace QingPan
                 return result;
             }
 
+            if (!DriveCatalog.VolumeMatches(item.Path, expectedVolumeIdentity))
+            {
+                result.Status = DeleteResultStatus.BlockedBySafetyCheck;
+                result.Message = "所选磁盘已更换或无法确认磁盘身份，已拒绝删除。请重新选择磁盘并扫描。";
+                return result;
+            }
+
             string fullPath;
             string error;
             bool missing;
-            if (!PathSafety.TryValidateCleanupFile(item.Path, out fullPath, out error, out missing))
+            if (!PathSafety.TryValidateCleanupFile(item.Path, allowedRoots, out fullPath, out error, out missing))
             {
                 if (missing)
                 {

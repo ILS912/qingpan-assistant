@@ -20,12 +20,17 @@ namespace QingPan
                 }
                 catch { }
             }
-            string systemRoot = "C:\\";
+            string systemRoot = DriveCatalog.GetSystemDriveRoot();
             try
             {
                 if (!string.IsNullOrEmpty(windowsDir)) systemRoot = Path.GetPathRoot(Path.GetFullPath(windowsDir));
             }
             catch { }
+            if (string.IsNullOrEmpty(systemRoot))
+            {
+                try { systemRoot = Path.GetPathRoot(Path.GetFullPath(Environment.CurrentDirectory)); }
+                catch { systemRoot = string.Empty; }
+            }
 
             string userProfile = SafeGetFolder(Environment.SpecialFolder.UserProfile, null);
             if (string.IsNullOrEmpty(userProfile))
@@ -43,8 +48,14 @@ namespace QingPan
             env.ProgramData = string.IsNullOrEmpty(programData) ? Path.Combine(systemRoot, "ProgramData") : programData;
             env.DownloadsDir = ResolveDownloadsDirectory(env.UserProfile);
             env.AppDataDir = Path.Combine(env.LocalAppData, "QingPanAssistant");
-            env.DriveRoots.Add("C:\\");
-            env.DriveRoots.Add("D:\\");
+            foreach (DriveSnapshot drive in DriveCatalog.GetAvailableDrives())
+            {
+                env.DriveRoots.Add(drive.Root);
+            }
+            if (env.DriveRoots.Count == 0 && PathSafety.IsAllowedDriveRoot(systemRoot))
+            {
+                env.DriveRoots.Add(systemRoot);
+            }
             env.IsSandbox = false;
             return env;
         }
@@ -106,7 +117,7 @@ namespace QingPan
                 }
                 if (!PathSafety.IsOnAllowedDrive(full))
                 {
-                    error = "沙盒必须位于 C 盘或 D 盘。";
+                    error = "沙盒必须位于本机可用的本地磁盘。";
                     return false;
                 }
                 if (!File.Exists(Path.Combine(full, ".qingpan-sandbox")))
@@ -125,6 +136,7 @@ namespace QingPan
                 env.DownloadsDir = Path.Combine(env.UserProfile, "Downloads");
                 env.AppDataDir = Path.Combine(full, "AppData", "QingPanAssistant");
                 env.DriveRoots.Add(full);
+                env.SelectedVolumeIdentity = DriveCatalog.GetVolumeIdentity(full);
                 env.LargeFileMinBytes = 2L * 1024L * 1024L;
                 env.DeepScanTimeBudgetSeconds = 20;
                 return true;

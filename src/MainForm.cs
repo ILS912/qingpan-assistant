@@ -60,6 +60,9 @@ namespace QingPan
         private bool _uiReady;
         private bool _startupScanStarted;
         private int _lastPercent = 1;
+        private string _selectedDriveRoot;
+        private string _selectedDriveDisplay = "所选磁盘";
+        private string _lastScannedDriveRoot;
 
         public MainForm(ScanEnvironment environment, string[] args)
         {
@@ -94,7 +97,7 @@ namespace QingPan
         private void InitializeForm()
         {
             AutoScaleMode = AutoScaleMode.None;
-            Text = "清盘助手 · C 盘 / D 盘清理建议";
+            Text = "清盘助手 · 磁盘清理建议";
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = Theme.UiFont(9f, FontStyle.Regular);
@@ -172,7 +175,7 @@ namespace QingPan
             _header.Controls.Add(_appTitle);
 
             _appSubtitle = new Label();
-            _appSubtitle.Text = "C 盘 / D 盘清理建议 · 先审阅，再勾选，后删除";
+            _appSubtitle.Text = "选择要扫描的磁盘 · 先审阅，再勾选，后删除";
             _appSubtitle.Font = Theme.UiFont(8.6f, FontStyle.Regular);
             _appSubtitle.ForeColor = Theme.TextSecondary;
             _appSubtitle.BackColor = Theme.Surface;
@@ -439,7 +442,7 @@ namespace QingPan
             _toolTip.InitialDelay = 350;
             _toolTip.ReshowDelay = 120;
             _toolTip.ShowAlways = true;
-            _toolTip.SetToolTip(_rescanButton, "重新扫描 C 盘和 D 盘（若已勾选对象，会先询问是否清空当前勾选）");
+            _toolTip.SetToolTip(_rescanButton, "重新选择扫描磁盘并扫描（若已勾选对象，会先询问是否清空当前勾选）");
             _toolTip.SetToolTip(_helpButton, "查看扫描范围、风险分级和删除规则");
             if (!_isAdmin) _toolTip.SetToolTip(_adminButton, "以管理员身份重新启动，可扫描更多 Windows 系统位置");
             _toolTip.SetToolTip(_searchBox, "搜索文件名、路径、类别或清理依据（Ctrl+F）");
@@ -460,7 +463,7 @@ namespace QingPan
                 }
             };
             _adminButton.Click += delegate { RelaunchAsAdmin(); };
-            _rescanButton.Click += delegate { StartScan(true); };
+            _rescanButton.Click += delegate { PromptForDriveAndScan(true, false); };
             _searchBox.QueryChanged += delegate
             {
                 if (_suppressFilterChange || _scanBusy || _deleteBusy) return;
@@ -478,7 +481,7 @@ namespace QingPan
                 try { _opCts.Cancel(); } catch { }
                 _stateView.ShowScanning("正在取消扫描…", "不会再读取新的文件，请稍候。", _lastPercent);
             };
-            _stateView.RetryRequested += delegate { StartScan(false); };
+            _stateView.RetryRequested += delegate { PromptForDriveAndScan(true, false); };
             _actionBar.SelectLowButton.Click += delegate { SelectAllLowRisk(); };
             _actionBar.ClearButton.Click += delegate { ClearSelection(); };
             _actionBar.RecycleButton.Click += async delegate { await ConfirmAndDeleteAsync(DeleteMode.Recycle); };
@@ -503,7 +506,8 @@ namespace QingPan
             UpdateFooter();
             _listCard.Visible = false;
             _stateView.Visible = true;
-            _stateView.ShowScanning("准备扫描", "正在检查 C 盘和 D 盘上可读取的位置…", 1);
+            _stateView.ShowPrompt("选择磁盘后开始扫描",
+                "清盘助手只扫描你选择的磁盘；扫描过程只读，不会自动删除任何文件。");
             UpdateInteractionState();
             LayoutAll();
         }
@@ -514,7 +518,7 @@ namespace QingPan
             if (!_startupScanStarted)
             {
                 _startupScanStarted = true;
-                StartScan(false);
+                PromptForDriveAndScan(false, true);
             }
         }
 
@@ -1121,9 +1125,50 @@ namespace QingPan
         // Scanning
         // ------------------------------------------------------------------
 
-        private async void StartScan(bool fromUser)
+        private List<DriveSnapshot> BuildDriveChoices()
+        {
+            List<DriveSnapshot> choices = new List<DriveSnapshot>();
+            if (_env.IsSandbox)
+            {
+                foreach (string root in _env.DriveRoots)
+                {
+                    DriveSnapshot snapshot = DriveCatalog.CreateSnapshot(root, true);
+                    if (snapshot != null) choices.Add(snapshot);
+                }
+                return choices;
+            }
+            return DriveCatalog.GetAvailableDrives();
+        }
+
+        private void PromptForDriveAndScan(bool fromUser, bool startup)
         {
             if (_scanBusy || _deleteBusy) return;
+            DriveSnapshot chosen = null;
+            string preferredRoot = fromUser ? _selectedDriveRoot : null;
+            while (chosen == null)
+            {
+                using (DriveSelectionDialog dialog = new DriveSelectionDialog(BuildDriveChoices(),
+                    preferredRoot, fromUser))
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK || dialog.SelectedDrive == null)
+                    {
+                        // Cancelling the very first chooser exits without scanning anything.
+                        if (startup) Close();
+                        return;
+                    }
+                    DriveSnapshot candidate = dialog.SelectedDrive;
+                    if (!DriveCatalog.VolumeMatches(candidate.Root, candidate.VolumeIdentity))
+                    {
+                        MessageBox.Show(this,
+                            "所选磁盘在确认前发生了变化，或无法确认它的卷标识。\r\n\r\n请重新选择要扫描的磁盘。",
+                            "清盘助手", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        preferredRoot = null;
+                        continue;
+                    }
+                    chosen = candidate;
+                }
+            }
+
             if (fromUser && CountSelected() > 0)
             {
                 DialogResult answer = MessageBox.Show(this,
@@ -1132,6 +1177,78 @@ namespace QingPan
                 if (answer != DialogResult.Yes) return;
             }
 
+            ApplyDriveSelection(chosen);
+            StartScan();
+        }
+
+        private void ApplyDriveSelection(DriveSnapshot chosen)
+        {
+            string newRoot;
+            try { newRoot = Path.GetFullPath(chosen.Root); }
+            catch { newRoot = chosen.Root; }
+            if (!string.IsNullOrEmpty(newRoot) && newRoot.Length > 3) newRoot = newRoot.TrimEnd('\\');
+
+            bool changingDisk = _hasScanned && !string.IsNullOrEmpty(_lastScannedDriveRoot)
+                && !SameRoot(_lastScannedDriveRoot, newRoot);
+            if (changingDisk) ResetResultsForDifferentDrive();
+
+            _selectedDriveRoot = newRoot;
+            _selectedDriveDisplay = chosen.DisplayLabel;
+            _env.DriveRoots.Clear();
+            _env.DriveRoots.Add(newRoot);
+            _env.SelectedVolumeIdentity = chosen.VolumeIdentity;
+            Text = "清盘助手 · " + _selectedDriveDisplay + " 清理建议";
+        }
+
+        private static bool SameRoot(string left, string right)
+        {
+            if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right)) return false;
+            try
+            {
+                string a = Path.GetFullPath(left).TrimEnd('\\');
+                string b = Path.GetFullPath(right).TrimEnd('\\');
+                return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void ResetResultsForDifferentDrive()
+        {
+            _stateView.StopAnimation();
+            _items.Clear();
+            _displayed.Clear();
+            _lastOutcome = null;
+            _hasScanned = false;
+            _lastScannedDriveRoot = null;
+            _filter = RiskFilter.All;
+            _sidebar.SelectedFilter = RiskFilter.All;
+            _suppressFilterChange = true;
+            try { _searchBox.Query = string.Empty; }
+            finally { _suppressFilterChange = false; }
+            _grid.Rows.Clear();
+            _cardDrives.SetDrives(new List<DriveSnapshot>());
+            UpdateOverallCards();
+            UpdateSelectionSummary();
+            UpdateCountLabel();
+            UpdateFooter();
+        }
+
+        private async void StartScan()
+        {
+            if (_scanBusy || _deleteBusy) return;
+            if (string.IsNullOrEmpty(_selectedDriveRoot) || string.IsNullOrEmpty(_env.SelectedVolumeIdentity)
+                || !DriveCatalog.VolumeMatches(_selectedDriveRoot, _env.SelectedVolumeIdentity))
+            {
+                MessageBox.Show(this, "所选磁盘已发生变化或无法读取，请重新选择要扫描的磁盘。",
+                    "清盘助手", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _stateView.ShowPrompt("请重新选择要扫描的磁盘",
+                    "清盘助手只扫描你选择的磁盘；扫描过程只读，不会自动删除任何文件。");
+                PromptForDriveAndScan(false, false);
+                return;
+            }
             int version = ++_scanVersion;
             if (_opCts != null)
             {
@@ -1145,7 +1262,8 @@ namespace QingPan
             _listCard.Visible = false;
             _stateView.Visible = true;
             _stateView.BringToFront();
-            _stateView.ShowScanning("准备扫描", "正在检查 C 盘和 D 盘上可读取的位置…", 1);
+            _stateView.ShowScanning("准备扫描", "正在检查 " + _selectedDriveDisplay + " 上可读取的位置…",
+                1, _selectedDriveDisplay);
             UpdateCountLabel();
 
             IProgress<ScanProgress> progress = new Progress<ScanProgress>(delegate(ScanProgress p)
@@ -1178,11 +1296,21 @@ namespace QingPan
                     _stateView.BringToFront();
                     return;
                 }
+                if (!DriveCatalog.VolumeMatches(_selectedDriveRoot, _env.SelectedVolumeIdentity))
+                {
+                    ResetResultsForDifferentDrive();
+                    _listCard.Visible = false;
+                    _stateView.Visible = true;
+                    _stateView.ShowError("扫描期间所选磁盘发生更换或已无法读取，本次结果已丢弃。\r\n没有修改或删除任何文件。请点击“重新扫描”重新选择磁盘。");
+                    _stateView.BringToFront();
+                    return;
+                }
 
                 _lastOutcome = outcome;
                 _items = outcome.Items;
                 foreach (SuggestionItem item in _items) item.Selected = false;
                 _hasScanned = true;
+                _lastScannedDriveRoot = _selectedDriveRoot;
                 _filter = RiskFilter.All;
                 _sidebar.SelectedFilter = RiskFilter.All;
                 _suppressFilterChange = true;
@@ -1306,12 +1434,13 @@ namespace QingPan
 
             DeleteOutcome outcome = null;
             Exception failure = null;
+            string selectedVolumeIdentity = _env.SelectedVolumeIdentity;
             try
             {
                 outcome = await Task.Run<DeleteOutcome>(delegate
                 {
-                    return DeletionService.Delete(selected, mode, _env.AppDataDir,
-                        delegate(DeleteProgress p) { progress.Report(p); }, token);
+                    return DeletionService.Delete(selected, mode, _env.AppDataDir, _env.DriveRoots,
+                        selectedVolumeIdentity, delegate(DeleteProgress p) { progress.Report(p); }, token);
                 });
             }
             catch (Exception ex)
@@ -1486,7 +1615,7 @@ namespace QingPan
             }
             else if (e.KeyCode == Keys.F5)
             {
-                StartScan(true);
+                PromptForDriveAndScan(true, false);
                 e.Handled = true;
                 e.SuppressKeyPress = true;
             }

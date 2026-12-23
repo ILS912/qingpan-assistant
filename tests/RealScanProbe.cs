@@ -6,10 +6,24 @@ using QingPan;
 
 internal static class RealScanProbe
 {
-    private static int Main()
+    private static int Main(string[] args)
     {
         try { Console.OutputEncoding = Encoding.UTF8; } catch { }
         ScanEnvironment env = ScanEnvironmentFactory.CreateDefault();
+        if (args != null && args.Length > 0)
+        {
+            string selected = (args[0] ?? string.Empty).Trim();
+            if (selected.Length == 2 && selected[1] == ':') selected += "\\";
+            if (selected.Length == 3) selected = char.ToUpperInvariant(selected[0]) + selected.Substring(1);
+            if (!PathSafety.IsAllowedDriveRoot(selected))
+            {
+                Console.WriteLine("Not a selectable local disk root: " + selected);
+                return 2;
+            }
+            env.DriveRoots.Clear();
+            env.DriveRoots.Add(selected);
+            Console.WriteLine("SelectedDrive=" + selected);
+        }
         Console.WriteLine("Real read-only scan probe (does not delete or modify files)");
         Console.WriteLine("WindowsDir=" + env.WindowsDir);
         Console.WriteLine("Downloads=" + env.DownloadsDir);

@@ -17,7 +17,7 @@ internal static class UiPreview
 
         if (Array.IndexOf(args, "--help-visible") >= 0)
         {
-            HelpDialog help = new HelpDialog(ScanEnvironmentFactory.CreateDefault(), "1.0.0");
+            HelpDialog help = new HelpDialog(ScanEnvironmentFactory.CreateDefault(), "1.1.0");
             help.StartPosition = FormStartPosition.Manual;
             help.Location = new Point(120, 60);
             Timer autoClose = new Timer();
@@ -28,6 +28,17 @@ internal static class UiPreview
             return;
         }
         Directory.CreateDirectory(outDir);
+
+        if (Array.IndexOf(args, "--drive-select") >= 0)
+        {
+            List<DriveSnapshot> drives = DriveCatalog.GetAvailableDrives();
+            using (DriveSelectionDialog dialog = new DriveSelectionDialog(drives, null, false))
+            {
+                Render(dialog, Path.Combine(outDir, "preview-drive-select.png"));
+            }
+            Console.WriteLine("drive selection preview written to " + outDir + " (" + drives.Count.ToString() + " disks)");
+            return;
+        }
 
         List<SuggestionItem> items = new List<SuggestionItem>();
         items.Add(Fake("old_cache.tmp", "临时文件", RiskLevel.Low, 42L * 1024L * 1024L));
@@ -58,9 +69,10 @@ internal static class UiPreview
         }
 
         ScanEnvironment helpEnv = ScanEnvironmentFactory.CreateDefault();
-        using (HelpDialog d = new HelpDialog(helpEnv, "1.0.0"))
+        using (HelpDialog d = new HelpDialog(helpEnv, "1.1.0"))
         {
-            Render(d, Path.Combine(outDir, "preview-help.png"));
+            // RichTextBox does not draw through DrawToBitmap; capture the visible dialog instead.
+            RenderFromScreen(d, Path.Combine(outDir, "preview-help.png"));
         }
         Console.WriteLine("preview written to " + outDir);
     }
@@ -100,6 +112,29 @@ internal static class UiPreview
         using (Bitmap bmp = new Bitmap(form.Width, form.Height))
         {
             form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+            bmp.Save(pngPath, ImageFormat.Png);
+        }
+        form.Close();
+        Application.DoEvents();
+    }
+
+    private static void RenderFromScreen(Form form, string pngPath)
+    {
+        form.StartPosition = FormStartPosition.Manual;
+        form.Location = new Point(40, 40);
+        form.ShowInTaskbar = false;
+        form.Show();
+        form.BringToFront();
+        Application.DoEvents();
+        System.Threading.Thread.Sleep(250);
+        Application.DoEvents();
+        Point clientOrigin = form.PointToScreen(Point.Empty);
+        using (Bitmap bmp = new Bitmap(form.ClientSize.Width, form.ClientSize.Height))
+        {
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.CopyFromScreen(clientOrigin, Point.Empty, form.ClientSize, CopyPixelOperation.SourceCopy);
+            }
             bmp.Save(pngPath, ImageFormat.Png);
         }
         form.Close();

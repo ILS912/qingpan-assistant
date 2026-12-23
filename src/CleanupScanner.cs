@@ -107,7 +107,7 @@ namespace QingPan
 
             try
             {
-                Report(1, "准备扫描", "正在检查 C 盘和 D 盘上可读取的位置…", true);
+                Report(1, "准备扫描", "正在检查 " + DriveCatalog.GetScopeDisplayName(_env) + " 上可读取的位置…", true);
                 ThrowIfCancelled();
                 ScanCore();
                 Report(100, "扫描完成", "已按风险从低到高整理清理建议。", true);
@@ -196,6 +196,11 @@ namespace QingPan
             if (_ct.IsCancellationRequested) throw new OperationCanceledException(_ct);
         }
 
+        private bool IsWithinScope(string path)
+        {
+            return PathSafety.IsWithinAnyRoot(path, _env.DriveRoots);
+        }
+
         private void Report(int percent, string phase, string detail, bool force)
         {
             DateTime now = DateTime.UtcNow;
@@ -275,7 +280,7 @@ namespace QingPan
 
         private void ScanBrowserCaches()
         {
-            if (!string.IsNullOrEmpty(_env.LocalAppData))
+            if (!string.IsNullOrEmpty(_env.LocalAppData) && IsWithinScope(_env.LocalAppData))
             {
                 CollectChromiumBrowser(Path.Combine(_env.LocalAppData, "Google", "Chrome"), "Chrome");
                 CollectChromiumBrowser(Path.Combine(_env.LocalAppData, "Microsoft", "Edge"), "Edge");
@@ -297,11 +302,11 @@ namespace QingPan
             }
 
             HashSet<string> operaVisited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(_env.RoamingAppData))
+            if (!string.IsNullOrEmpty(_env.RoamingAppData) && IsWithinScope(_env.RoamingAppData))
             {
                 CollectOperaCaches(Path.Combine(_env.RoamingAppData, "Opera Software", "Opera Stable"), operaVisited);
             }
-            if (!string.IsNullOrEmpty(_env.LocalAppData))
+            if (!string.IsNullOrEmpty(_env.LocalAppData) && IsWithinScope(_env.LocalAppData))
             {
                 CollectOperaCaches(Path.Combine(_env.LocalAppData, "Opera Software", "Opera Stable"), operaVisited);
             }
@@ -310,6 +315,7 @@ namespace QingPan
         private void CollectChromiumBrowser(string baseDir, string browserName)
         {
             string userData = Path.Combine(baseDir, "User Data");
+            if (!IsWithinScope(userData)) return;
             if (!Directory.Exists(userData)) return;
 
             HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -350,6 +356,7 @@ namespace QingPan
 
         private void CollectOperaCaches(string baseDir, HashSet<string> visited)
         {
+            if (!IsWithinScope(baseDir)) return;
             if (!Directory.Exists(baseDir)) return;
             string[] names = new string[]
             {
@@ -365,7 +372,8 @@ namespace QingPan
 
         private void CollectCacheDirectory(string dir, string browserName, HashSet<string> visited)
         {
-            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            if (string.IsNullOrEmpty(dir) || !IsWithinScope(dir)) return;
+            if (!Directory.Exists(dir)) return;
             string normalized = NormalizeDirectory(dir);
             if (!visited.Add(normalized)) return;
             string reason = browserName + " 的可重新生成缓存（网页、脚本、GPU 等待缓存）；不包含密码、书签和历史记录。建议关闭浏览器后清理。";
@@ -435,7 +443,10 @@ namespace QingPan
         {
             string reason = "下载目录或磁盘根目录中超过 45 天未修改的安装包或压缩包（不小于 20 MB）；可能仍有留存价值，删除后需要重新下载。";
             HashSet<string> roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!string.IsNullOrEmpty(_env.DownloadsDir)) roots.Add(NormalizeDirectory(_env.DownloadsDir));
+            if (!string.IsNullOrEmpty(_env.DownloadsDir) && IsWithinScope(_env.DownloadsDir))
+            {
+                roots.Add(NormalizeDirectory(_env.DownloadsDir));
+            }
             foreach (string drive in _env.DriveRoots)
             {
                 if (string.IsNullOrEmpty(drive) || !Directory.Exists(drive)) continue;
@@ -543,10 +554,11 @@ namespace QingPan
             foreach (string name in names)
             {
                 string dir = Path.Combine(_env.UserProfile, name);
+                if (!IsWithinScope(dir)) continue;
                 string normalized = NormalizeDirectory(dir);
                 if (seen.Add(normalized)) dirs.Add(dir);
             }
-            if (!string.IsNullOrEmpty(_env.DownloadsDir))
+            if (!string.IsNullOrEmpty(_env.DownloadsDir) && IsWithinScope(_env.DownloadsDir))
             {
                 string normalized = NormalizeDirectory(_env.DownloadsDir);
                 if (seen.Add(normalized)) dirs.Add(_env.DownloadsDir);
@@ -592,8 +604,8 @@ namespace QingPan
             HashSet<string> extensions, Func<string, bool> skipDir, bool skipHiddenSystemDirs,
             Func<bool> shouldStop, Action pulse)
         {
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return;
-            if (!PathSafety.IsOnAllowedDrive(root)) return;
+            if (string.IsNullOrEmpty(root) || !IsWithinScope(root)) return;
+            if (!Directory.Exists(root)) return;
             if (PathSafety.HasReparsePointInChain(root)) return;
 
             WalkDirectory(root, maxDepth, delegate(string path, long size, DateTime lastWriteUtc)
@@ -762,7 +774,8 @@ namespace QingPan
         private List<string> GetImmediateDirectories(string root)
         {
             List<string> result = new List<string>();
-            if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return result;
+            if (string.IsNullOrEmpty(root) || !IsWithinScope(root)) return result;
+            if (!Directory.Exists(root)) return result;
             IEnumerator<string> en = null;
             try
             {
@@ -809,7 +822,7 @@ namespace QingPan
         private void AddCandidate(string path, long size, DateTime lastWriteUtc, string category, RiskLevel risk, string reason)
         {
             if (string.IsNullOrEmpty(path)) return;
-            if (!PathSafety.IsOnAllowedDrive(path)) return;
+            if (!IsWithinScope(path)) return;
             if (!string.IsNullOrEmpty(_env.AppDataDir))
             {
                 string ownDir;
@@ -929,43 +942,8 @@ namespace QingPan
             List<DriveSnapshot> list = new List<DriveSnapshot>();
             foreach (string root in _env.DriveRoots)
             {
-                DriveSnapshot snapshot = new DriveSnapshot();
-                snapshot.Root = root;
-                bool exists = false;
-                try { exists = Directory.Exists(root); }
-                catch { exists = false; }
-                snapshot.Exists = exists;
-
-                if (root.Length == 3 && root[1] == ':')
-                {
-                    snapshot.Name = root.Substring(0, 2).ToUpperInvariant();
-                }
-                else
-                {
-                    snapshot.Name = _env.IsSandbox ? "沙盒" : root.TrimEnd('\\');
-                }
-
-                if (exists)
-                {
-                    try
-                    {
-                        string volumeRoot = Path.GetPathRoot(Path.GetFullPath(root));
-                        if (!string.IsNullOrEmpty(volumeRoot))
-                        {
-                            DriveInfo drive = new DriveInfo(volumeRoot);
-                            if (drive.IsReady)
-                            {
-                                snapshot.TotalBytes = drive.TotalSize;
-                                snapshot.FreeBytes = drive.AvailableFreeSpace;
-                            }
-                        }
-                    }
-                    catch
-                    {
-                        // Capacity is informational only.
-                    }
-                }
-                list.Add(snapshot);
+                DriveSnapshot snapshot = DriveCatalog.CreateSnapshot(root, _env.IsSandbox);
+                if (snapshot != null) list.Add(snapshot);
             }
             return list;
         }

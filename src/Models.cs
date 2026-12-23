@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace QingPan
 {
@@ -180,6 +181,12 @@ namespace QingPan
         public bool Exists { get; set; }
         public long TotalBytes { get; set; }
         public long FreeBytes { get; set; }
+        public DriveType Kind { get; set; }
+        public string VolumeLabel { get; set; }
+        public string FileSystem { get; set; }
+        public string VolumeIdentity { get; set; }
+        public bool IsSystem { get; set; }
+        public bool IsSandbox { get; set; }
 
         public string DisplayLabel
         {
@@ -189,6 +196,57 @@ namespace QingPan
                 if (!string.IsNullOrEmpty(Root)) return Root.TrimEnd('\\');
                 return "磁盘";
             }
+        }
+
+        public string KindLabel
+        {
+            get
+            {
+                if (IsSandbox) return "沙盒测试目录";
+                switch (Kind)
+                {
+                    case DriveType.Fixed: return IsSystem ? "本地磁盘 · 系统盘" : "本地磁盘";
+                    case DriveType.Removable: return "可移动磁盘";
+                    case DriveType.Ram: return "内存盘";
+                    case DriveType.Network: return "网络驱动器";
+                    case DriveType.CDRom: return "光驱";
+                    default: return "磁盘";
+                }
+            }
+        }
+
+        public string SelectionTitle
+        {
+            get
+            {
+                return DisplayLabel + "  ·  " + KindLabel;
+            }
+        }
+
+        public string AccessibleText
+        {
+            get
+            {
+                if (IsSandbox)
+                {
+                    return "沙盒测试目录，" + Root;
+                }
+                StringBuilder text = new StringBuilder();
+                text.Append(SelectionTitle);
+                if (!string.IsNullOrEmpty(VolumeLabel)) text.Append("，卷标 ").Append(VolumeLabel);
+                if (TotalBytes > 0)
+                {
+                    text.Append("，可用 ").Append(Fmt.Bytes(FreeBytes))
+                        .Append("，共 ").Append(Fmt.Bytes(TotalBytes));
+                }
+                if (!string.IsNullOrEmpty(FileSystem)) text.Append("，文件系统 ").Append(FileSystem);
+                return text.ToString();
+            }
+        }
+
+        public override string ToString()
+        {
+            return AccessibleText;
         }
     }
 
@@ -234,6 +292,7 @@ namespace QingPan
         public string DownloadsDir { get; set; }
         public string AppDataDir { get; set; }
         public List<string> DriveRoots { get; set; }
+        public string SelectedVolumeIdentity { get; set; }
         public bool DeepScan { get; set; }
         public long LargeFileMinBytes { get; set; }
         public int LargeFileAgeDays { get; set; }

@@ -41,6 +41,7 @@ internal static class TestRunner
             TestEmptyAndDeepOff();
             TestCancellation();
             TestDeletions();
+            TestDriveCatalogAndExtraDriveScope();
         }
         catch (Exception ex)
         {
@@ -200,13 +201,23 @@ internal static class TestRunner
         string full, error;
         bool missing;
         string junctionFile = Path.Combine(_sandbox, "Profile", "Videos", "junction_to_protected", "do_not_touch.mp4");
-        bool safe = PathSafety.TryValidateCleanupFile(junctionFile, out full, out error, out missing);
+        bool safe = PathSafety.TryValidateCleanupFile(junctionFile, _env.DriveRoots, out full, out error, out missing);
         Check(!safe && !missing && error != null && error.Contains("符号链接"), "junction path is rejected by the deletion guard");
-        Check(!PathSafety.TryValidateCleanupFile(@"Z:\outside\file.txt", out full, out error, out missing), "drive Z: is rejected");
-        Check(!PathSafety.TryValidateCleanupFile(@"\\server\share\file.txt", out full, out error, out missing), "UNC path is rejected");
-        Check(!PathSafety.TryValidateCleanupFile(_sandbox, out full, out error, out missing), "a directory is rejected");
-        Check(!PathSafety.TryValidateCleanupFile(Path.Combine(_sandbox, "missing-file.tmp"), out full, out error, out missing) && missing, "a missing file is reported as missing");
-        Check(PathSafety.TryValidateCleanupFile(Path.Combine(_sandbox, "Profile", "Videos", "big_old.mkv"), out full, out error, out missing), "a normal file on C: is accepted");
+        Check(!PathSafety.TryValidateCleanupFile(@"Z:\outside\file.txt", _env.DriveRoots, out full, out error, out missing), "drive Z: is rejected");
+        Check(!PathSafety.TryValidateCleanupFile(@"\\server\share\file.txt", _env.DriveRoots, out full, out error, out missing), "UNC path is rejected");
+        Check(!PathSafety.TryValidateCleanupFile(_sandbox, _env.DriveRoots, out full, out error, out missing), "a directory is rejected");
+        Check(!PathSafety.TryValidateCleanupFile(Path.Combine(_sandbox, "missing-file.tmp"), _env.DriveRoots, out full, out error, out missing) && missing, "a missing file is reported as missing");
+        Check(PathSafety.TryValidateCleanupFile(Path.Combine(_sandbox, "Profile", "Videos", "big_old.mkv"), _env.DriveRoots, out full, out error, out missing), "a normal file inside the selected scope is accepted");
+        string safeFile = Path.Combine(_sandbox, "Profile", "Videos", "big_old.mkv");
+        Check(PathSafety.TryValidateCleanupFile(safeFile, _env.DriveRoots, out full, out error, out missing), "a file inside the selected sandbox is accepted");
+        Check(!PathSafety.TryValidateCleanupFile(safeFile, new string[] { Path.Combine(_testsRoot, "different-root") }, out full, out error, out missing), "a file outside the explicitly selected root is rejected");
+        Check(!PathSafety.TryValidateCleanupFile(safeFile, null, out full, out error, out missing) && !string.IsNullOrEmpty(error), "missing explicit disk scope fails closed");
+        Check(DriveCatalog.VolumeMatches(safeFile, _env.SelectedVolumeIdentity), "the selected sandbox volume identity matches");
+        Check(!DriveCatalog.VolumeMatches(safeFile, "guid:00000000-0000-0000-0000-000000000000"), "a different volume identity is rejected");
+        Check(PathSafety.IsAllowedDriveRoot(Path.GetPathRoot(_sandbox)) && !PathSafety.IsAllowedDriveRoot("Z:\\"), "ready local disk roots are accepted and nonexistent drive roots are rejected");
+        Check(DriveCatalog.IsSelectableDriveType(DriveType.Fixed) && DriveCatalog.IsSelectableDriveType(DriveType.Removable)
+            && DriveCatalog.IsSelectableDriveType(DriveType.Ram) && !DriveCatalog.IsSelectableDriveType(DriveType.Network)
+            && !DriveCatalog.IsSelectableDriveType(DriveType.CDRom), "only ready local disk types are selectable");
     }
 
     private static void TestScan()
@@ -356,14 +367,14 @@ internal static class TestRunner
     {
         Console.WriteLine("[Deletion]");
         SuggestionItem oldTmp = Find("Temp\\old.tmp");
-        DeleteOutcome permanent = DeletionService.Delete(new List<SuggestionItem> { oldTmp }, DeleteMode.Permanent, _env.AppDataDir, null, CancellationToken.None);
+        DeleteOutcome permanent = DeletionService.Delete(new List<SuggestionItem> { oldTmp }, DeleteMode.Permanent, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         Check(permanent.Results.Count == 1 && permanent.Results[0].Status == DeleteResultStatus.PermanentlyDeleted, "permanent delete succeeds for one listed file");
         Check(!File.Exists(oldTmp.Path), "permanent delete removed only the chosen temp file");
         Check(permanent.LogPath != null && File.Exists(permanent.LogPath) && File.ReadAllText(permanent.LogPath).Contains("已永久删除"), "permanent delete wrote a log entry");
 
         SuggestionItem probe = Find("qingpan_recycle_probe_f3a9.tmp");
         Check(probe != null, "recycle probe file was found by the scanner");
-        DeleteOutcome recycled = DeletionService.Delete(new List<SuggestionItem> { probe }, DeleteMode.Recycle, _env.AppDataDir, null, CancellationToken.None);
+        DeleteOutcome recycled = DeletionService.Delete(new List<SuggestionItem> { probe }, DeleteMode.Recycle, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         if (recycled.Results[0].Status != DeleteResultStatus.Recycled)
         {
             Console.WriteLine("  recycle detail: " + recycled.Results[0].Message);
@@ -373,13 +384,13 @@ internal static class TestRunner
 
         SuggestionItem update = Find("update.cab");
         File.SetLastWriteTimeUtc(update.Path, DateTime.UtcNow);
-        DeleteOutcome changed = DeletionService.Delete(new List<SuggestionItem> { update }, DeleteMode.Permanent, _env.AppDataDir, null, CancellationToken.None);
+        DeleteOutcome changed = DeletionService.Delete(new List<SuggestionItem> { update }, DeleteMode.Permanent, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         Check(changed.Results[0].Status == DeleteResultStatus.ChangedSinceScan, "file changed after scan is skipped");
         Check(File.Exists(update.Path), "changed file was not deleted");
 
         SuggestionItem missing = Find("drive_old.tmp");
         File.Delete(missing.Path);
-        DeleteOutcome missingOutcome = DeletionService.Delete(new List<SuggestionItem> { missing }, DeleteMode.Permanent, _env.AppDataDir, null, CancellationToken.None);
+        DeleteOutcome missingOutcome = DeletionService.Delete(new List<SuggestionItem> { missing }, DeleteMode.Permanent, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         Check(missingOutcome.Results[0].Status == DeleteResultStatus.AlreadyMissing, "already-missing file is reported as missing");
 
         string junctionFile = Path.Combine(_sandbox, "Profile", "Videos", "junction_to_protected", "do_not_touch.mp4");
@@ -388,7 +399,7 @@ internal static class TestRunner
         malicious.Path = junctionFile;
         malicious.Size = jf.Length;
         malicious.LastWriteUtc = jf.LastWriteTimeUtc;
-        DeleteOutcome blocked = DeletionService.Delete(new List<SuggestionItem> { malicious }, DeleteMode.Permanent, _env.AppDataDir, null, CancellationToken.None);
+        DeleteOutcome blocked = DeletionService.Delete(new List<SuggestionItem> { malicious }, DeleteMode.Permanent, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         Check(blocked.Results[0].Status == DeleteResultStatus.BlockedBySafetyCheck, "deletion guard blocks a file reached through a junction");
         Check(File.Exists(Path.Combine(_protected, "do_not_touch.mp4")), "protected file behind the junction is untouched");
 
@@ -396,7 +407,7 @@ internal static class TestRunner
         DeleteOutcome lockedOutcome;
         using (FileStream hold = new FileStream(lockedItem.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            lockedOutcome = DeletionService.Delete(new List<SuggestionItem> { lockedItem }, DeleteMode.Permanent, _env.AppDataDir, null, CancellationToken.None);
+            lockedOutcome = DeletionService.Delete(new List<SuggestionItem> { lockedItem }, DeleteMode.Permanent, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         }
         Check(lockedOutcome.Results[0].Status == DeleteResultStatus.Failed, "a file locked by another process fails without being forced");
         Check(File.Exists(lockedItem.Path), "locked file still exists after failure");
@@ -407,16 +418,148 @@ internal static class TestRunner
         DeleteOutcome mixedOutcome;
         using (FileStream holdAgain = new FileStream(lockedItem.Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            mixedOutcome = DeletionService.Delete(mixed, DeleteMode.Permanent, _env.AppDataDir, null, CancellationToken.None);
+            mixedOutcome = DeletionService.Delete(mixed, DeleteMode.Permanent, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         }
         Check(mixedOutcome.Results.Count == 2, "mixed list processes every selected item");
         Check(mixedOutcome.Results[0].Status == DeleteResultStatus.Failed && mixedOutcome.Results[1].Status == DeleteResultStatus.PermanentlyDeleted, "failure on one file does not stop the next file");
 
         // Empty selection must not create a log or fail.
-        DeleteOutcome none = DeletionService.Delete(new List<SuggestionItem>(), DeleteMode.Recycle, _env.AppDataDir, null, CancellationToken.None);
+        DeleteOutcome none = DeletionService.Delete(new List<SuggestionItem>(), DeleteMode.Recycle, _env.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
         Check(none.Results.Count == 0 && none.LogPath != null, "empty selection is a harmless no-op");
 
         Check(Directory.GetFiles(Path.Combine(_env.AppDataDir, "logs"), "cleanup-*.log").Length >= 2, "operation logs were written in the app data directory");
         Check(File.Exists(Path.Combine(_protected, "do_not_touch.mp4")), "protected folder remains intact after all deletion tests");
+    }
+
+    private static string FindFreeDriveLetter()
+    {
+        HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (DriveInfo drive in DriveInfo.GetDrives())
+        {
+            if (!string.IsNullOrEmpty(drive.Name) && drive.Name.Length > 0) used.Add(drive.Name.Substring(0, 1));
+        }
+        for (char letter = 'Z'; letter >= 'E'; letter--)
+        {
+            if (!used.Contains(letter.ToString())) return letter.ToString();
+        }
+        return null;
+    }
+
+    private static void TestDriveCatalogAndExtraDriveScope()
+    {
+        Console.WriteLine("[Drive catalog and selected scope]");
+        List<DriveSnapshot> available = DriveCatalog.GetAvailableDrives();
+        string systemRoot = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+        bool hasSystemDrive = false;
+        bool catalogValid = available.Count > 0;
+        foreach (DriveSnapshot drive in available)
+        {
+            if (string.IsNullOrEmpty(drive.Root) || !drive.Exists || drive.TotalBytes <= 0
+                || string.IsNullOrEmpty(drive.VolumeIdentity)) catalogValid = false;
+            if (string.Equals(drive.Root, systemRoot, StringComparison.OrdinalIgnoreCase)) hasSystemDrive = true;
+        }
+        Check(catalogValid, "drive catalog discovers ready local disks at runtime");
+        Check(hasSystemDrive, "drive catalog contains the Windows system drive");
+
+        string extraRoot = Path.Combine(_testsRoot, "drive-scope-extra");
+        string decoy = Path.Combine(_sandbox, "Temp", "drive_scope_decoy.tmp");
+        string letter = FindFreeDriveLetter();
+        Check(letter != null, "a free drive letter is available for the extra-drive test");
+        if (letter == null) return;
+        string extraDrive = letter + ":\\";
+        try
+        {
+            if (Directory.Exists(extraRoot)) Directory.Delete(extraRoot, true);
+            Directory.CreateDirectory(extraRoot);
+            File.WriteAllText(Path.Combine(extraRoot, ".qingpan-sandbox"), "extra drive test marker");
+            int mapCode = RunCmd("subst " + letter + ": \"" + extraRoot + "\"");
+            bool mapped = mapCode == 0 && Directory.Exists(extraDrive);
+            Check(mapped, "a real third drive letter can be mapped for the test");
+            if (!mapped) return;
+            try
+            {
+                List<DriveSnapshot> withExtra = DriveCatalog.GetAvailableDrives();
+                DriveSnapshot extraSnapshot = null;
+                foreach (DriveSnapshot drive in withExtra)
+                {
+                    if (string.Equals(drive.Root, extraDrive, StringComparison.OrdinalIgnoreCase)) extraSnapshot = drive;
+                }
+                Check(extraSnapshot != null && extraSnapshot.Exists && !string.IsNullOrEmpty(extraSnapshot.VolumeIdentity),
+                    "runtime discovery includes the extra drive and its volume identity (not just C: and D:)");
+
+                ScanEnvironment extraEnv;
+                string error;
+                bool created = ScanEnvironmentFactory.TryCreateSandbox(extraDrive, out extraEnv, out error);
+                Check(created, "the extra drive can be used as the only scan root" + (created ? string.Empty : ": " + error));
+                if (!created) return;
+                Check(extraEnv.DriveRoots.Count == 1 && extraEnv.DriveRoots[0].StartsWith(letter + ":\\", StringComparison.OrdinalIgnoreCase),
+                    "selected scan environment contains only the extra drive");
+                Check(!string.IsNullOrEmpty(extraEnv.SelectedVolumeIdentity), "the extra drive selection records a volume identity");
+
+                MakeFile(Path.Combine(extraDrive, "Temp", "extra_old.tmp"), 190000, 10);
+                MakeFile(Path.Combine(extraDrive, "Profile", "AppData", "Local", "Temp", "extra_profile.tmp"), 160000, 3);
+                MakeFile(Path.Combine(extraDrive, "old_extra_setup.msi"), 22L * 1024L * 1024L, 70);
+                MakeFile(Path.Combine(extraDrive, "extra_big_old.mp4"), 3L * 1024L * 1024L, 120);
+                MakeFile(decoy, 150000, 3);
+
+                ScanOutcome extraOutcome = new CleanupScanner(extraEnv).Scan(null, CancellationToken.None);
+                bool allOnExtra = extraOutcome.Items.Count > 0;
+                bool foundRootTemp = false, foundRootInstaller = false, foundRootLarge = false;
+                foreach (SuggestionItem item in extraOutcome.Items)
+                {
+                    if (!item.Path.StartsWith(letter + ":\\", StringComparison.OrdinalIgnoreCase)) allOnExtra = false;
+                    if (item.Path.EndsWith("\\Temp\\extra_old.tmp", StringComparison.OrdinalIgnoreCase)) foundRootTemp = true;
+                    if (item.Path.EndsWith("\\old_extra_setup.msi", StringComparison.OrdinalIgnoreCase)) foundRootInstaller = true;
+                    if (item.Path.EndsWith("\\extra_big_old.mp4", StringComparison.OrdinalIgnoreCase)) foundRootLarge = true;
+                }
+                Check(extraOutcome.ErrorMessage == null && extraOutcome.Items.Count > 0 && allOnExtra,
+                    "scanning the extra drive returns suggestions only from that drive");
+                Check(foundRootTemp && foundRootInstaller && foundRootLarge,
+                    "root temp, old installer and large old file rules all work on the extra drive");
+                Check(extraOutcome.Drives.Count == 1 && string.Equals(extraOutcome.Drives[0].Root.TrimEnd('\\'), letter + ":", StringComparison.OrdinalIgnoreCase),
+                    "scan outcome shows the chosen drive snapshot only");
+
+                SuggestionItem victim = null;
+                foreach (SuggestionItem item in extraOutcome.Items)
+                {
+                    if (item.Path.EndsWith("\\Temp\\extra_old.tmp", StringComparison.OrdinalIgnoreCase)) victim = item;
+                }
+                Check(victim != null, "an extra-drive file is available for the bounded deletion check");
+                if (victim == null) return;
+                string fullPath, validationError;
+                bool missing;
+                Check(PathSafety.IsOnAllowedDrive(victim.Path),
+                    "a ready third-drive path is accepted by the general local-disk guard");
+                Check(PathSafety.TryValidateCleanupFile(victim.Path, extraEnv.DriveRoots, out fullPath, out validationError, out missing),
+                    "a ready third-drive path is accepted when that drive is explicitly selected");
+                Check(!PathSafety.TryValidateCleanupFile(victim.Path, _env.DriveRoots, out fullPath, out validationError, out missing),
+                    "the previous disk's scope rejects a path on the new drive");
+
+                DeleteOutcome wrongScope = DeletionService.Delete(new List<SuggestionItem> { victim }, DeleteMode.Permanent,
+                    extraEnv.AppDataDir, _env.DriveRoots, _env.SelectedVolumeIdentity, null, CancellationToken.None);
+                Check(wrongScope.Results.Count == 1 && wrongScope.Results[0].Status == DeleteResultStatus.BlockedBySafetyCheck && File.Exists(victim.Path),
+                    "deletion on a different disk is blocked while another disk is selected");
+                DeleteOutcome wrongVolume = DeletionService.Delete(new List<SuggestionItem> { victim }, DeleteMode.Permanent,
+                    extraEnv.AppDataDir, extraEnv.DriveRoots, "guid:00000000-0000-0000-0000-000000000000", null, CancellationToken.None);
+                Check(wrongVolume.Results.Count == 1 && wrongVolume.Results[0].Status == DeleteResultStatus.BlockedBySafetyCheck && File.Exists(victim.Path),
+                    "a replaced or unverifiable volume identity is blocked even on the same drive letter");
+                DeleteOutcome rightScope = DeletionService.Delete(new List<SuggestionItem> { victim }, DeleteMode.Permanent,
+                    extraEnv.AppDataDir, extraEnv.DriveRoots, extraEnv.SelectedVolumeIdentity, null, CancellationToken.None);
+                Check(rightScope.Results.Count == 1 && rightScope.Results[0].Status == DeleteResultStatus.PermanentlyDeleted && !File.Exists(victim.Path),
+                    "the same deletion succeeds after selecting the extra drive");
+            }
+            finally
+            {
+                try { if (File.Exists(decoy)) File.Delete(decoy); } catch { }
+                RunCmd("subst " + letter + ": /D");
+                try { if (Directory.Exists(extraRoot)) Directory.Delete(extraRoot, true); } catch { }
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(decoy)) File.Delete(decoy); } catch { }
+            if (Directory.Exists(extraDrive)) RunCmd("subst " + letter + ": /D");
+            try { if (Directory.Exists(extraRoot)) Directory.Delete(extraRoot, true); } catch { }
+        }
     }
 }

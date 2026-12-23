@@ -1,29 +1,29 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Security;
 
 namespace QingPan
 {
     /// <summary>
-    /// Deleting files is deliberately restricted to C: and D:, and the path is checked
-    /// again immediately before deletion. No directory is ever removed recursively.
+    /// Files are only deleted from the drive chosen for this scan. The checks below
+    /// run again immediately before deletion. No directory is ever removed recursively.
     /// </summary>
     public static class PathSafety
     {
+        /// <summary>
+        /// True for a ready, locally attached disk root (fixed, removable or RAM disk).
+        /// It never accepts a network share or an optical drive.
+        /// </summary>
         public static bool IsAllowedDriveRoot(string root)
         {
             if (string.IsNullOrEmpty(root) || root.Length != 3) return false;
             char drive = char.ToUpperInvariant(root[0]);
-            return (drive == 'C' || drive == 'D') && root[1] == ':' && root[2] == '\\';
-        }
-
-        public static bool IsOnAllowedDrive(string fullPath)
-        {
-            if (string.IsNullOrEmpty(fullPath)) return false;
+            if (drive < 'A' || drive > 'Z' || root[1] != ':' || root[2] != '\\') return false;
             try
             {
-                string normalized = Path.GetFullPath(fullPath);
-                return IsAllowedDriveRoot(Path.GetPathRoot(normalized));
+                DriveInfo info = new DriveInfo(root.Substring(0, 2));
+                return info.IsReady && DriveCatalog.IsSelectableDriveType(info.DriveType);
             }
             catch
             {
@@ -32,10 +32,60 @@ namespace QingPan
         }
 
         /// <summary>
-        /// Validates a concrete file for deletion. The full path must resolve to C: or D:,
-        /// no component may be a reparse point, and the final path must not be a directory.
+        /// Legacy boundary check: the path must be on any ready local disk.
+        /// MainForm and DeletionService additionally narrow this to the chosen disk.
         /// </summary>
-        public static bool TryValidateCleanupFile(string path, out string fullPath, out string error, out bool missing)
+        public static bool IsOnAllowedDrive(string fullPath)
+        {
+            if (string.IsNullOrEmpty(fullPath)) return false;
+            try
+            {
+                string normalized = Path.GetFullPath(fullPath);
+                if (IsUncPath(normalized)) return false;
+                string root = Path.GetPathRoot(normalized);
+                return IsAllowedDriveRoot(root);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static bool IsOnAllowedDrive(string fullPath, IEnumerable<string> allowedRoots)
+        {
+            return IsWithinAnyRoot(fullPath, allowedRoots);
+        }
+
+        /// <summary>
+        /// True when the full path is inside one of the roots explicitly selected for
+        /// this operation. A real drive root is validated as a ready local disk. A
+        /// directory root is used only by the guarded sandbox test mode.
+        /// </summary>
+        public static bool IsWithinAnyRoot(string path, IEnumerable<string> allowedRoots)
+        {
+            if (string.IsNullOrEmpty(path) || allowedRoots == null) return false;
+            string full;
+            try { full = Path.GetFullPath(path); }
+            catch { return false; }
+            if (IsUncPath(full)) return false;
+
+            foreach (string candidate in allowedRoots)
+            {
+                string root = NormalizeAllowedRoot(candidate);
+                if (root == null) continue;
+                if (IsUnderRoot(full, root)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Validates a concrete file for deletion against the current disk boundary.
+        /// The caller must supply the chosen root(s); an empty/missing scope fails closed.
+        /// The path must be inside that root, no component may be a reparse point, and
+        /// the final path must not be a directory.
+        /// </summary>
+        public static bool TryValidateCleanupFile(string path, IEnumerable<string> allowedRoots,
+            out string fullPath, out string error, out bool missing)
         {
             fullPath = null;
             error = null;
@@ -44,6 +94,11 @@ namespace QingPan
             if (string.IsNullOrWhiteSpace(path))
             {
                 error = "路径为空。";
+                return false;
+            }
+            if (allowedRoots == null)
+            {
+                error = "未指定本次所选的磁盘，已拒绝删除。";
                 return false;
             }
 
@@ -57,17 +112,24 @@ namespace QingPan
                 return false;
             }
 
-            if (fullPath.StartsWith("\\\\", StringComparison.Ordinal) || fullPath.StartsWith("//", StringComparison.Ordinal))
+            if (IsUncPath(fullPath))
             {
-                error = "只能删除本机 C 盘或 D 盘中的文件，网络路径已拒绝。";
+                error = "只能删除本机磁盘中的文件，网络路径已拒绝。";
+                fullPath = null;
+                return false;
+            }
+
+            if (!IsWithinAnyRoot(fullPath, allowedRoots))
+            {
+                error = "只能删除本次所选磁盘中的文件，其他位置已拒绝。";
                 fullPath = null;
                 return false;
             }
 
             string root = Path.GetPathRoot(fullPath);
-            if (!IsAllowedDriveRoot(root))
+            if (string.IsNullOrEmpty(root))
             {
-                error = "只能删除本机 C 盘或 D 盘中的文件。";
+                error = "无法确定文件所在磁盘。";
                 fullPath = null;
                 return false;
             }
@@ -156,14 +218,6 @@ namespace QingPan
             return true;
         }
 
-        public static bool IsSafeCleanupFile(string path, out string error)
-        {
-            string fullPath;
-            bool missing;
-            bool ok = TryValidateCleanupFile(path, out fullPath, out error, out missing);
-            return ok;
-        }
-
         /// <summary>
         /// Used by the scanner before it starts walking a configured root. Child reparse
         /// points are skipped by the directory walker itself.
@@ -194,6 +248,45 @@ namespace QingPan
                 return true;
             }
             return false;
+        }
+
+        private static bool IsUncPath(string fullPath)
+        {
+            return fullPath.StartsWith("\\\\", StringComparison.Ordinal)
+                || fullPath.StartsWith("//", StringComparison.Ordinal);
+        }
+
+        private static string NormalizeAllowedRoot(string root)
+        {
+            if (string.IsNullOrWhiteSpace(root)) return null;
+            try
+            {
+                if (!Path.IsPathRooted(root)) return null;
+                string full = Path.GetFullPath(root);
+                if (IsUncPath(full)) return null;
+                string pathRoot = Path.GetPathRoot(full);
+                if (string.IsNullOrEmpty(pathRoot)) return null;
+                if (string.Equals(full, pathRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    return IsAllowedDriveRoot(pathRoot) ? pathRoot : null;
+                }
+                full = full.TrimEnd('\\');
+                if (full.Length <= pathRoot.Length) return null;
+                return full;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static bool IsUnderRoot(string fullPath, string normalizedRoot)
+        {
+            if (string.Equals(fullPath, normalizedRoot, StringComparison.OrdinalIgnoreCase)) return true;
+            string prefix = normalizedRoot.EndsWith("\\", StringComparison.Ordinal)
+                ? normalizedRoot
+                : normalizedRoot + "\\";
+            return fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         }
     }
 }
